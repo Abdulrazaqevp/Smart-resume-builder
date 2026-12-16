@@ -1,12 +1,19 @@
 import express from "express";
-import Groq from "groq-sdk";
+import { groq, GROQ_MODEL } from "../lib/groq.js";
+import requireAuth from "../middleware/auth.js";
+import { aiLimiter } from "../middleware/rateLimits.js";
 
 const router = express.Router();
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
-router.post("/", async (req, res) => {
+router.post("/", requireAuth, aiLimiter, async (req, res) => {
+  const { resume, jobDescription } = req.body || {};
+  if (!resume || typeof resume !== "object" || Array.isArray(resume)) {
+    return res.status(400).json({ error: "Invalid resume" });
+  }
+  if (typeof jobDescription !== "string" || !jobDescription.trim() || jobDescription.length > 8000) {
+    return res.status(400).json({ error: "Job description required (max 8000 chars)" });
+  }
   try {
-    const { resume, jobDescription } = req.body;
 
     const prompt = `
 Extract skills comparison ONLY.
@@ -26,7 +33,7 @@ ${jobDescription}
 `;
 
     const aiRes = await groq.chat.completions.create({
-      model: "openai/gpt-oss-20b",
+      model: GROQ_MODEL,
       messages: [{ role: "user", content: prompt }],
       temperature: 0,
     });
@@ -66,8 +73,8 @@ ${jobDescription}
     });
 
   } catch (err) {
-    console.error("🔥 ATS Error:", err);
-    res.status(500).json({ error: "ATS failed", details: err.message });
+    console.error("ATS error:", err.message);
+    res.status(500).json({ error: "ATS failed" });
   }
 });
 

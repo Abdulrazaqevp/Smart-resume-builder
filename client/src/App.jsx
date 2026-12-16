@@ -1,39 +1,168 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import ResumeForm from "./components/ResumeForm";
 import Preview from "./components/Preview";
 import SuggestionsPanel from "./components/SuggestionsPanel";
-import axios from "axios";
+import { api, errorMessage } from "./lib/api";
+import { useAuth } from "./context/AuthContext";
+import AuthBar from "./components/AuthBar";
+import Dashboard from "./components/Dashboard";
+import { loadDraft, saveDraft } from "./lib/drafts";
+import {
+  BLANK_SNAPSHOT,
+  DEFAULT_RESUME,
+  DEFAULT_SECTIONS,
+  normalizeResume,
+  normalizeSections,
+  normalizeTemplate,
+  snapshotOf,
+} from "./lib/resumeState";
 import { DragDropContext } from "@hello-pangea/dnd";
 import { FaGithub, FaLinkedin, FaInstagram, FaBug } from "react-icons/fa";
 import { motion } from "framer-motion";
 import { notify } from "./lib/notifications";
 
 export default function App() {
-  // Works on both local and deployed
-  const API = import.meta.env.VITE_API_URL || "http://localhost:4000";
+  const { user } = useAuth();
 
-  const [resume, setResume] = useState({
-    name: "",
-    contact: { email: "", phone: "", location: "", linkedin: "" },
-    summary: "",
-    skills: [],
-    experience: [],
-    education: []
+  // Restore unsaved work from this browser (runs once)
+  const [initial] = useState(() => {
+    const d = loadDraft();
+    const resume = normalizeResume(d?.resume);
+    const sections = normalizeSections(d?.sections);
+    const template = normalizeTemplate(d?.template);
+    return {
+      restored: !!d && snapshotOf(resume, sections, template) !== BLANK_SNAPSHOT,
+      resume,
+      sections,
+      template,
+      resumeId: typeof d?.resumeId === "string" ? d.resumeId : null,
+      ownerId: typeof d?.ownerId === "string" ? d.ownerId : null,
+      title: typeof d?.title === "string" ? d.title : "",
+      synced: typeof d?.synced === "string" ? d.synced : null,
+    };
   });
 
-  const [sections, setSections] = useState([
-  { id: "summary", label: "Summary", enabled: true },
-  { id: "skills", label: "Skills", enabled: true },
-  { id: "experience", label: "Experience", enabled: true },
-  { id: "education", label: "Education", enabled: true },
-  
-]);
+  const [resume, setResume] = useState(initial.resume);
+  const [sections, setSections] = useState(initial.sections);
+  const [template, setTemplate] = useState(initial.template);
 
+  // cloud link: which saved resume this draft belongs to, who owns it,
+  // and the snapshot that matches what is stored in the cloud
+  const [resumeId, setResumeId] = useState(initial.resumeId);
+  const [ownerId, setOwnerId] = useState(initial.ownerId);
+  const [title, setTitle] = useState(initial.title);
+  const [synced, setSynced] = useState(initial.synced);
 
   const [suggestions, setSuggestions] = useState(null);
   const [matchResult, setMatchResult] = useState(null);
+  const [dashOpen, setDashOpen] = useState(false);
+  const saving = useRef(false);
 
-  const [template, setTemplate] = useState("modern");
+  const snapshot = snapshotOf(resume, sections, template);
+  const hasContent = snapshot !== BLANK_SNAPSHOT;
+  const dirty = resumeId ? snapshot !== synced : hasContent;
+
+  // ============================================================
+  // DRAFT AUTO-SAVE (localStorage)
+  // ============================================================
+  const latest = useRef(null);
+  latest.current = { resume, sections, template, resumeId, ownerId, title, synced };
+  const warnedStorage = useRef(false);
+
+  const persistDraft = useCallback(() => {
+    if (!saveDraft(latest.current) && !warnedStorage.current) {
+      warnedStorage.current = true;
+      notify.warning("Draft couldn't be stored in this browser (storage full or blocked).", "Auto-save off");
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = setTimeout(persistDraft, 400);
+    return () => clearTimeout(t);
+  }, [resume, sections, template, resumeId, ownerId, title, synced, persistDraft]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", persistDraft);
+    window.addEventListener("beforeunload", persistDraft);
+    return () => {
+      window.removeEventListener("pagehide", persistDraft);
+      window.removeEventListener("beforeunload", persistDraft);
+    };
+  }, [persistDraft]);
+
+  useEffect(() => {
+    if (initial.restored) notify.info("Your unsaved draft was restored.", "Draft restored");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A different account logged in: the draft keeps its content but detaches from the old owner's cloud copy
+  useEffect(() => {
+    if (user && resumeId && ownerId && ownerId !== user.id) {
+      setResumeId(null);
+      setOwnerId(null);
+      setSynced(null);
+      setTitle("");
+    }
+  }, [user, resumeId, ownerId]);
+
+  const confirmDiscard = async () => {
+    if (!dirty) return true;
+    const r = await notify.modal({
+      icon: "warning",
+      title: "Discard unsaved changes?",
+      text: "The current draft has changes that are not saved to the cloud.",
+      showCancelButton: true,
+      confirmButtonText: "Discard",
+      confirmButtonColor: "#dc2626",
+    });
+    return r.isConfirmed;
+  };
+
+  const startNew = async () => {
+    if (!(await confirmDiscard())) return;
+    setResume(normalizeResume(DEFAULT_RESUME));
+    setSections(DEFAULT_SECTIONS.map((x) => ({ ...x })));
+    setTemplate("modern");
+    setResumeId(null);
+    setOwnerId(null);
+    setTitle("");
+    setSynced(null);
+    setSuggestions(null);
+    setMatchResult(null);
+  };
+
+  const openResume = async (id) => {
+    if (id === resumeId && !dirty) return true;
+    if (!(await confirmDiscard())) return false;
+    try {
+      const res = await api.get(`/api/my-resumes/${id}`);
+      const doc = res.data.resume;
+      const r = normalizeResume(doc);
+      const sec = normalizeSections(doc.sections);
+      const tpl = normalizeTemplate(doc.template);
+      setResume(r);
+      setSections(sec);
+      setTemplate(tpl);
+      setResumeId(doc._id);
+      setOwnerId(user?.id ?? null);
+      setTitle(doc.title || "");
+      setSynced(snapshotOf(r, sec, tpl));
+      setSuggestions(null);
+      setMatchResult(null);
+      return true;
+    } catch (err) {
+      notify.error(errorMessage(err, "Couldn't open the resume."), "Open failed");
+      return false;
+    }
+  };
+
+  const handleDeleted = (id) => {
+    if (id !== resumeId) return;
+    setResumeId(null);
+    setOwnerId(null);
+    setSynced(null);
+    setTitle("");
+  };
 
   // ============================================================
   // DRAG–DROP SORTING
@@ -61,62 +190,92 @@ export default function App() {
 };
 
 
- // ============================================================
-// SAVE RESUME
-// ============================================================
-const saveToServer = async () => {
-  try {
-    await axios.post(
-      `${API}/api/resumes`,
-      resume,
-      {
-        headers: {
-          "Content-Type": "application/json"
-        }
-      }
-    );
-
-    notify.success("Resume saved successfully.", "Saved");
-  } catch (error) {
-    console.error(
-      "Save error:",
-      error.response?.status,
-      error.response?.data || error.message
-    );
-    notify.error("We couldn't save the resume right now.", "Save failed");
-  }
-};
-
-
-
   // ============================================================
-  // AI SUGGESTIONS
+  // SAVE RESUME (cloud, login required)
   // ============================================================
-  const getSuggestions = async () => {
+  const saveToServer = async () => {
+    if (!user) {
+      notify.info("Log in with Google to save to the cloud. Your draft stays in this browser.", "Login required");
+      return;
+    }
+    if (saving.current) return;
+    saving.current = true;
     try {
-      const response = await axios.post(`${API}/api/suggest`, { resume });
-      setSuggestions(response.data.result);
-      notify.success("AI suggestions are ready to review.", "Suggestions ready");
+      let t = title;
+      if (!resumeId) {
+        const r = await notify.modal({
+          title: "Name this resume",
+          input: "text",
+          inputValue: resume.name ? `${resume.name} resume` : "My resume",
+          inputAttributes: { maxlength: 100 },
+          showCancelButton: true,
+          confirmButtonText: "Save",
+        });
+        if (!r.isConfirmed) return;
+        t = (r.value || "").trim() || "Untitled resume";
+      }
+
+      const snap = snapshot; // state at click time; later edits stay "unsaved"
+      const payload = { ...resume, title: t || "Untitled resume", template, sections };
+
+      let res;
+      if (resumeId) {
+        try {
+          res = await api.put(`/api/my-resumes/${resumeId}`, payload);
+        } catch (err) {
+          if (err.response?.status !== 404) throw err;
+          res = await api.post("/api/my-resumes", payload); // cloud copy was deleted: recreate
+        }
+      } else {
+        res = await api.post("/api/my-resumes", payload);
+      }
+
+      setResumeId(res.data.resume._id);
+      setOwnerId(user.id);
+      setTitle(payload.title);
+      setSynced(snap);
+      notify.success("Resume saved to your account.", "Saved");
     } catch (error) {
-      console.error(error);
-      notify.error("AI suggestions couldn't be generated.", "Suggestion failed");
+      console.error("Save error:", error.response?.status, error.response?.data || error.message);
+      notify.error(errorMessage(error, "We couldn't save the resume right now."), "Save failed");
+    } finally {
+      saving.current = false;
     }
   };
 
   // ============================================================
-  // ATS MATCH
+  // AI SUGGESTIONS (login required)
+  // ============================================================
+  const requireLoginForAI = () => {
+    if (user) return false;
+    notify.warning("Log in with Google to use AI suggestions and ATS match.", "Login required");
+    return true;
+  };
+
+  const getSuggestions = async () => {
+    if (requireLoginForAI()) return;
+    try {
+      const response = await api.post("/api/suggest", { resume });
+      setSuggestions(response.data.result);
+      notify.success("AI suggestions are ready to review.", "Suggestions ready");
+    } catch (error) {
+      console.error(error);
+      notify.error(errorMessage(error, "AI suggestions couldn't be generated."), "Suggestion failed");
+    }
+  };
+
+  // ============================================================
+  // ATS MATCH (login required)
   // ============================================================
   const matchResume = async (jobDescription) => {
+    if (requireLoginForAI()) return;
     try {
-      const response = await axios.post(`${API}/api/match`, {
-        resume,
-        jobDescription
-      });
+      const response = await api.post("/api/match", { resume, jobDescription });
       setMatchResult(response.data.result);
       notify.success("ATS analysis completed.", "Match complete");
     } catch (err) {
       console.error("ATS Match Error:", err);
-      notify.error("ATS match couldn't be completed.", "Match failed");
+      notify.error(errorMessage(err, "ATS match couldn't be completed."), "Match failed");
     }
   };
 
@@ -179,9 +338,35 @@ const saveToServer = async () => {
       bg-gradient-to-br from-[#0f172a] via-[#1e3a8a] to-[#0f172a] 
       text-white transition-all duration-700"
     >
-      <h1 className="text-3xl font-bold mb-6 text-blue-100 text-center tracking-tight drop-shadow">
-        Smart Resume Builder
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div className="flex-1 min-w-[200px] flex items-center gap-3 text-sm text-blue-200/80">
+          <button
+            onClick={startNew}
+            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-blue-100 border border-white/10"
+          >
+            + New
+          </button>
+          <span>
+            {user && resumeId && !dirty && "✓ Saved to cloud"}
+            {user && resumeId && dirty && "Unsaved changes · draft kept in this browser"}
+            {!(user && resumeId) && hasContent && (user ? "Draft saved in this browser" : "Draft saved in this browser · log in to save to cloud")}
+          </span>
+        </div>
+        <h1 className="text-3xl font-bold text-blue-100 text-center tracking-tight drop-shadow">
+          Smart Resume Builder
+        </h1>
+        <div className="flex-1 min-w-[200px] flex justify-end">
+          <AuthBar onOpenDashboard={() => setDashOpen(true)} />
+        </div>
+      </div>
+
+      <Dashboard
+        open={dashOpen}
+        onClose={() => setDashOpen(false)}
+        currentId={resumeId}
+        onOpenResume={openResume}
+        onDeleted={handleDeleted}
+      />
 
       <DragDropContext onDragEnd={handleDragEnd}>
         <div className="grid grid-cols-12 gap-6">

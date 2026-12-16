@@ -2,6 +2,12 @@ import mongoose from "mongoose";
 
 const ResumeSchema = new mongoose.Schema(
   {
+    // optional: legacy resumes saved before login have no owner
+    owner: { type: mongoose.Schema.Types.ObjectId, ref: "User", index: true },
+    title: { type: String, default: "Untitled resume" },
+    template: { type: String, default: "modern" },
+    sections: [{ _id: false, id: String, label: String, enabled: Boolean }],
+
     name: String,
     contact: {
       email: String,
@@ -33,6 +39,6 @@ const ResumeSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-const Resume = mongoose.model("Resume", ResumeSchema);
+ResumeSchema.index({ owner: 1, updatedAt: -1 });
 
-export default Resume;
+export default mongoose.model("Resume", ResumeSchema);

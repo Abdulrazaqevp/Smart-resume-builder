@@ -1,19 +1,16 @@
 import express from "express";
-import Groq from "groq-sdk";
-import dotenv from "dotenv";
-
-dotenv.config();
+import { groq, GROQ_MODEL } from "../lib/groq.js";
+import requireAuth from "../middleware/auth.js";
+import { aiLimiter } from "../middleware/rateLimits.js";
 
 const router = express.Router();
 
-const groq = new Groq({
-  apiKey: process.env.GROQ_API_KEY || "HARDCODE_TEMP_KEY"
-});
-
-router.post("/", async (req, res) => {
+router.post("/", requireAuth, aiLimiter, async (req, res) => {
+  const { resume } = req.body || {};
+  if (!resume || typeof resume !== "object" || Array.isArray(resume)) {
+    return res.status(400).json({ error: "Invalid resume" });
+  }
   try {
-    const { resume } = req.body;
-
     const prompt = `
 Return ONLY valid JSON.
 Without any text, markdown, or explanation.
@@ -30,23 +27,18 @@ ${JSON.stringify(resume, null, 2)}
 `;
 
     const ai = await groq.chat.completions.create({
-      model: "openai/gpt-oss-20b",
+      model: GROQ_MODEL,
       messages: [{ role: "user", content: prompt }],
       temperature: 0.2,
     });
 
-    let content = ai.choices[0].message.content.trim();
-
-    // Remove markdown wrapping if present
+    let content = (ai.choices[0].message.content || "").trim();
     content = content.replace(/```json/g, "").replace(/```/g, "").trim();
 
-    const result = JSON.parse(content);
-
-    res.json({ result });
-
+    res.json({ result: JSON.parse(content) });
   } catch (err) {
-    console.error("🔥 Suggest Error:", err);
-    res.status(500).json({ error: "Suggest failed", details: err.message });
+    console.error("Suggest error:", err.message);
+    res.status(500).json({ error: "Suggest failed" });
   }
 });
 

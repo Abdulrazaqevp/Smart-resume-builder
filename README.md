@@ -106,3 +106,24 @@ Rate limiting
 Request validation
 Authentication token rotation
 Secure logging and monitoring
+
+
+## Setup: accounts, cloud save, security
+
+**Google login**
+1. Google Cloud Console → APIs & Services → Credentials → Create *OAuth client ID* (Web application).
+2. *Authorized JavaScript origins*: `http://localhost:5173` and your Netlify URL.
+3. Copy the client ID into both env files below (same value).
+
+**server/.env** (Render env vars in production) — see `server/.env.example`
+`MONGO_URL`, `GROQ_API_KEY`, `GOOGLE_CLIENT_ID`, `JWT_SECRET` (32+ chars), `CLIENT_ORIGIN` (Netlify URL, comma-separated list allowed), `ADMIN_KEY`, `NODE_ENV=production`.
+The server refuses to start if a required variable is missing.
+
+**client/.env** (Netlify env vars in production) — see `client/.env.example`
+`VITE_API_URL`, `VITE_GOOGLE_CLIENT_ID`.
+
+**API**
+- `POST /api/auth/google`, `GET /api/auth/me`
+- `GET/POST /api/my-resumes`, `GET/PUT/DELETE /api/my-resumes/:id` (login, owner only)
+- `POST /api/suggest`, `POST /api/match` (login required, 30 AI calls/hour/user)
+- `GET /api/resumes`, `GET/DELETE /api/resumes/:id` (admin, `x-admin-key` header)
